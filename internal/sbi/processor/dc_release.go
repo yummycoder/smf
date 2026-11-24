@@ -166,3 +166,25 @@ func dcActivationRules(smContext *smf_context.SMContext) ([]*smf_context.PDR, []
 	}
 	return pdrs, fars, nil
 }
+
+// undoDcReleasePhase1 restores the DC tunnel when the phase-1 PFCP
+// modification failed: the UPF state is unknown, so the leg is kept as the
+// active DC tunnel (forwarding) and the fallback timer is cancelled.
+func undoDcReleasePhase1(smContext *smf_context.SMContext) {
+	t := smContext.DCReleasingTunnel
+	if t == nil {
+		return
+	}
+	smContext.DCReleasingTunnel = nil
+	smContext.DCReleaseGen++
+	for _, dataPath := range t.DataPathPool {
+		if dataPath.Activated && dataPath.FirstDPNode.DownLinkTunnel != nil {
+			if dl := dataPath.FirstDPNode.DownLinkTunnel.PDR; dl != nil && dl.FAR != nil {
+				dl.FAR.ApplyAction = dcFwdAction()
+			}
+		}
+	}
+	smContext.DCTunnel = t
+	smContext.NrdcIndicator = true
+	smContext.Log.Warnln("NR-DC release phase 1: PFCP modification failed, DC tunnel kept")
+}

@@ -476,6 +476,7 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 
 	tunnel := smContext.Tunnel
 	dcTunnel := smContext.DCTunnel
+	dcPhase1 := false // this request started a graceful DC release (phase 1)
 	pdrList := []*smf_context.PDR{}
 	farList := []*smf_context.FAR{}
 	barList := []*smf_context.BAR{}
@@ -716,6 +717,7 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 			// In hash-steered NR-DC the secondary leg's DL PDR is a default-match
 			// rule at precedence 255, so it is removed regardless of precedence.
 			p.finishDcReleaseNow(smContext, "superseded")
+			dcPhase1 = true
 			relPdrs, relFars := dcReleasePhase1Rules(smContext)
 			pdrList = append(pdrList, relPdrs...)
 			farList = append(farList, relFars...)
@@ -1131,6 +1133,9 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 
 		if sendPFCPModification {
 			pfcpResponseStatus = p.updateAnUpfPfcpSession(smContext, pdrList, farList, barList, qerList, urrList)
+		}
+		if dcPhase1 && pfcpResponseStatus != smf_context.SessionUpdateSuccess {
+			undoDcReleasePhase1(smContext)
 		}
 
 		switch pfcpResponseStatus {
