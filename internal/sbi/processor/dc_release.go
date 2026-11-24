@@ -180,11 +180,33 @@ func undoDcReleasePhase1(smContext *smf_context.SMContext) {
 	for _, dataPath := range t.DataPathPool {
 		if dataPath.Activated && dataPath.FirstDPNode.DownLinkTunnel != nil {
 			if dl := dataPath.FirstDPNode.DownLinkTunnel.PDR; dl != nil && dl.FAR != nil {
+				// Phase 1 marked the PDR for removal and the FAR for an
+				// End-Marker update; a later modification must not replay
+				// that. Mark both as updates of an existing, forwarding rule.
+				dl.State = smf_context.RULE_UPDATE
+				dl.FAR.State = smf_context.RULE_UPDATE
 				dl.FAR.ApplyAction = dcFwdAction()
+				if dl.FAR.ForwardingParameters != nil {
+					dl.FAR.ForwardingParameters.SendEndMarker = false
+				}
+			}
+		}
+	}
+	// Phase 1 re-installed the primary's QoS-specific DL PDRs: revert them.
+	for _, dataPath := range smContext.Tunnel.DataPathPool {
+		if dataPath.Activated && dataPath.FirstDPNode.DownLinkTunnel != nil {
+			if dl := dataPath.FirstDPNode.DownLinkTunnel.PDR; dl != nil && dl.Precedence != 255 {
+				dl.State = smf_context.RULE_REMOVE
+				if dl.FAR != nil {
+					dl.FAR.State = smf_context.RULE_REMOVE
+				}
 			}
 		}
 	}
 	smContext.DCTunnel = t
 	smContext.NrdcIndicator = true
-	smContext.Log.Warnln("NR-DC release phase 1: PFCP modification failed, DC tunnel kept")
+	// The UPF may have applied part of the message (upf_c applies IEs one by
+	// one): its DL path for the leg may already be gone. The next DC-related
+	// modification (release retry or PathSwitch) re-sends the DC DL rules.
+	smContext.Log.Warnln("NR-DC release phase 1: PFCP modification failed, DC tunnel kept (UPF state may be partial)")
 }
