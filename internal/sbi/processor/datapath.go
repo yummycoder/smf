@@ -431,10 +431,20 @@ func ReleaseTunnel(smContext *smf_context.SMContext) []SendPfcpResult {
 	return resList
 }
 
-func ReleaseDcTunnel(smContext *smf_context.SMContext) []SendPfcpResult {
+// ReleaseDcTunnel deactivates the DC tunnel and deletes its PFCP sessions.
+// UPFs listed in skip already had this SM context's PFCP session deleted
+// (ReleaseTunnel during a full release, same UPF and SEID): asking again gets
+// no answer and the release would wait for the PFCP retry-out (~9 s) and fail.
+func ReleaseDcTunnel(smContext *smf_context.SMContext, skip ...map[string]bool) []SendPfcpResult {
 	resChan := make(chan SendPfcpResult)
 
 	deletedPfcpNode := make(map[string]bool)
+	alreadyDeleted := make(map[string]bool)
+	for _, m := range skip {
+		for k, v := range m {
+			alreadyDeleted[k] = v
+		}
+	}
 	for _, dataPath := range smContext.DCTunnel.DataPathPool {
 		var targetNodes []*smf_context.DataPathNode
 		for node := dataPath.FirstDPNode; node != nil; node = node.Next() {
@@ -445,6 +455,9 @@ func ReleaseDcTunnel(smContext *smf_context.SMContext) []SendPfcpResult {
 			curUPFID, err := node.GetUPFID()
 			if err != nil {
 				logger.PduSessLog.Error(err)
+				continue
+			}
+			if alreadyDeleted[curUPFID] {
 				continue
 			}
 			if _, exist := deletedPfcpNode[curUPFID]; !exist {
@@ -493,4 +506,20 @@ func deletePfcpSession(upf *smf_context.UPF, ctx *smf_context.SMContext, resCh c
 			Err:    fmt.Errorf("cause[%d] if not request accepted", rsp.Cause.CauseValue),
 		}
 	}
+}
+
+// tunnelUPFIDs returns the IDs of the UPFs on the primary tunnel's data paths.
+func tunnelUPFIDs(smContext *smf_context.SMContext) map[string]bool {
+	ids := make(map[string]bool)
+	if smContext.Tunnel == nil {
+		return ids
+	}
+	for _, dataPath := range smContext.Tunnel.DataPathPool {
+		for node := dataPath.FirstDPNode; node != nil; node = node.Next() {
+			if id, err := node.GetUPFID(); err == nil {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
 }
