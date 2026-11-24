@@ -406,8 +406,15 @@ func BuildPathSwitchRequestAcknowledgeTransfer(ctx *SMContext) ([]byte, error) {
 		}
 	}
 	// NR-DC: add AdditionalNGUUPTNLInformation for the DC tunnel
-	if ctx.NrdcIndicator {
-		DCANUPF := ctx.DCTunnel.DataPathPool.GetDefaultPath().FirstDPNode
+	// A PathSwitchRequest may carry the NR-DC extension for a session whose
+	// DC tunnel was never activated: there is no DC UL tunnel to report then,
+	// so answer with the primary tunnel only instead of dereferencing nil.
+	var dcPath *DataPath
+	if ctx.NrdcIndicator && ctx.DCTunnel != nil && ctx.DCTunnel.DataPathPool != nil {
+		dcPath = ctx.DCTunnel.DataPathPool.GetDefaultPath()
+	}
+	if dcPath != nil && dcPath.FirstDPNode != nil && dcPath.FirstDPNode.UpLinkTunnel != nil {
+		DCANUPF := dcPath.FirstDPNode
 		DCUpNode := DCANUPF.UPF
 
 		dcTeidOct := make([]byte, 4)

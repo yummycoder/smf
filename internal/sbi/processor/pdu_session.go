@@ -1378,6 +1378,7 @@ func (p *Processor) HandlePDUSessionSMContextLocalRelease(
 func releaseSession(smContext *smf_context.SMContext) smf_context.PFCPSessionResponseStatus {
 	smContext.SetState(smf_context.PFCPModification)
 
+	primaryUPFs := tunnelUPFIDs(smContext) // before ReleaseTunnel deactivates the paths
 	for _, res := range ReleaseTunnel(smContext) {
 		if res.Status != smf_context.SessionReleaseSuccess {
 			return res.Status
@@ -1387,7 +1388,7 @@ func releaseSession(smContext *smf_context.SMContext) smf_context.PFCPSessionRes
 		return smf_context.SessionReleaseSuccess
 	}
 
-	for _, res := range ReleaseDcTunnel(smContext) {
+	for _, res := range ReleaseDcTunnel(smContext, primaryUPFs) {
 		if res.Status != smf_context.SessionReleaseSuccess {
 			return res.Status
 		}
