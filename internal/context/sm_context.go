@@ -162,10 +162,16 @@ type SMContext struct {
 	SelectedCHFProfile models.NrfNfDiscoveryNfProfile
 	SmStatusNotifyUri  string
 
-	Tunnel      *UPTunnel
-	DCTunnel    *UPTunnel
-	SelectedUPF *UPNode
-	BPManager   *BPManager
+	Tunnel   *UPTunnel
+	DCTunnel *UPTunnel
+	// DCReleasingTunnel holds a DC tunnel between the two phases of a
+	// graceful release: its DL path is gone at the UPF (End Marker sent),
+	// its UL rules stay until the released node reports completion.
+	DCReleasingTunnel *UPTunnel
+	// DCReleaseGen identifies the pending release (fallback timer guard).
+	DCReleaseGen uint64
+	SelectedUPF  *UPNode
+	BPManager    *BPManager
 	// NodeID(string form) to PFCP Session Context
 	PFCPContext                         map[string]*PFCPSessionContext
 	PDUSessionRelease_DUE_TO_DUP_PDU_ID bool

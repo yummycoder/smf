@@ -710,31 +710,16 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 				}
 			}
 
-			// remove the rules on DCTunnel - all of them. In hash-steered
-			// (static/PathSwitch-established) NR-DC the secondary leg's DL PDR
-			// is the default-match rule at precedence 255, so the former
-			// precedence filter left the DC FAR installed at the UPF.
-			for _, dataPath := range dcTunnel.DataPathPool {
-				if dataPath.Activated {
-					ANUPF := dataPath.FirstDPNode
-					ULPDR := ANUPF.UpLinkTunnel.PDR
-					DLPDR := ANUPF.DownLinkTunnel.PDR
-					if ULPDR == nil || DLPDR == nil || ULPDR.FAR == nil || DLPDR.FAR == nil {
-						continue
-					}
-
-					ULPDR.State = smf_context.RULE_REMOVE
-					ULPDR.FAR.State = smf_context.RULE_REMOVE
-					DLPDR.State = smf_context.RULE_REMOVE
-					DLPDR.FAR.State = smf_context.RULE_REMOVE
-
-					pdrList = append(pdrList, ULPDR)
-					farList = append(farList, ULPDR.FAR)
-
-					pdrList = append(pdrList, DLPDR)
-					farList = append(farList, DLPDR.FAR)
-				}
-			}
+			// Graceful release, phase 1: drop the DC DL path at the UPF with an
+			// End Marker (SNDEM), keep the DC UL rules until the released node
+			// reports completion (PDU_RES_NTY_REL) or the fallback timer fires.
+			// In hash-steered NR-DC the secondary leg's DL PDR is a default-match
+			// rule at precedence 255, so it is removed regardless of precedence.
+			p.finishDcReleaseNow(smContext, "superseded")
+			relPdrs, relFars := dcReleasePhase1Rules(smContext)
+			pdrList = append(pdrList, relPdrs...)
+			farList = append(farList, relFars...)
+			p.scheduleDcReleaseFallback(smContext)
 
 			// re-initialize DCTunnel. The DL TEID in ANInformation is
 			// RAN-allocated and must NOT be returned to the SMF's TEID pool;
@@ -742,9 +727,10 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 			smContext.DCTunnel = smf_context.NewUPTunnel()
 			smContext.NrdcIndicator, sendPFCPModification = false, true
 
-			smContext.Log.Infoln("Release DCTunnel")
+			smContext.Log.Infoln("Release DCTunnel: phase 1 (DL stopped, End Marker requested, UL kept)")
 		case !smContext.NrdcIndicator && dcExtPresent:
 			smContext.Log.Infof("Only master tunnel is active - Tunnel TEID: %d; activating DCTunnel", smContext.Tunnel.ANInformation.TEID)
+			p.finishDcReleaseNow(smContext, "new DC activation")
 
 			// handle the PDU session resource modify indication transfer message
 			if err = smf_context.
@@ -861,6 +847,22 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 			// Use go routine to send Notification to prevent blocking the handling process
 			p.RemoveSMContextFromAllNF(smContext, true)
 		}
+	case models.N2SmInfoType_PDU_RES_NTY_REL:
+		// NR-DC graceful release, phase 2: the released node has delivered
+		// everything up to the End Marker and answered its release command.
+		if smContext.DCReleasingTunnel == nil {
+			smContext.Log.Infoln("PDU_RES_NTY_REL: no DC release pending - no-op")
+			break
+		}
+		relPdrs, relFars := dcReleasePhase2Rules(smContext)
+		pdrList = append(pdrList, relPdrs...)
+		farList = append(farList, relFars...)
+		smContext.Log.Infof("NR-DC release phase 2 (released node done): removing %d PDR / %d FAR",
+			len(relPdrs), len(relFars))
+		if len(relPdrs)+len(relFars) > 0 {
+			sendPFCPModification = true
+			smContext.SetState(smf_context.PFCPModification)
+		}
 	case models.N2SmInfoType_PATH_SWITCH_REQ:
 		smContext.Log.Traceln("Handle Path Switch Request")
 		smContext.CheckState(smf_context.Active)
@@ -869,8 +871,30 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 
 		smContext.SetState(smf_context.ModificationPending)
 
+		wasNrdc := smContext.NrdcIndicator
 		if err = smf_context.HandlePathSwitchRequestTransfer(body.BinaryDataN2SmInformation, smContext); err != nil {
 			smContext.Log.Errorf("Handle PathSwitchRequestTransfer: %+v", err)
+		}
+
+		// A PathSwitch carrying the DC leg while DC is inactive activates DC in
+		// the same step (role swap back: new gNB master + N3IWF secondary), so
+		// flows never all move to the new master first.
+		dcActivatedHere := false
+		if !wasNrdc && smContext.NrdcIndicator {
+			if smContext.DCTunnel.DataPathPool == nil || len(smContext.DCTunnel.DataPathPool) == 0 {
+				p.finishDcReleaseNow(smContext, "DC activation in PathSwitch")
+				actPdrs, actFars, actErr := dcActivationRules(smContext)
+				if actErr != nil {
+					smContext.Log.Errorf("PathSwitch: DC activation failed: %+v", actErr)
+					smContext.NrdcIndicator = false
+					smContext.DCTunnel = smf_context.NewUPTunnel()
+				} else {
+					pdrList = append(pdrList, actPdrs...)
+					farList = append(farList, actFars...)
+					dcActivatedHere = true
+					smContext.Log.Infoln("PathSwitch: DC tunnel activated with the DC leg of the request")
+				}
+			}
 		}
 
 		if n2Buf, err = smf_context.BuildPathSwitchRequestAcknowledgeTransfer(smContext); err != nil {
@@ -902,7 +926,7 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 		}
 
 		// NR-DC: also update DC tunnel's DL FAR with new secondary gNB info
-		if smContext.NrdcIndicator && smContext.DCTunnel != nil {
+		if smContext.NrdcIndicator && smContext.DCTunnel != nil && !dcActivatedHere {
 			for _, dataPath := range smContext.DCTunnel.DataPathPool {
 				if dataPath.Activated {
 					ANUPF := dataPath.FirstDPNode
