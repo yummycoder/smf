@@ -170,8 +170,14 @@ type SMContext struct {
 	DCReleasingTunnel *UPTunnel
 	// DCReleaseGen identifies the pending release (fallback timer guard).
 	DCReleaseGen uint64
-	SelectedUPF  *UPNode
-	BPManager    *BPManager
+	// MNBridged: the primary DL FAR is released (DROP + SNDEM) for an MN
+	// handover, so the MN-leg flows ride the DC (SN) leg until the target's
+	// PathSwitch (SN bridge experiment, sn_bridge.go). MNBridgeGen guards
+	// its timer.
+	MNBridged   bool
+	MNBridgeGen uint64
+	SelectedUPF *UPNode
+	BPManager   *BPManager
 	// NodeID(string form) to PFCP Session Context
 	PFCPContext                         map[string]*PFCPSessionContext
 	PDUSessionRelease_DUE_TO_DUP_PDU_ID bool

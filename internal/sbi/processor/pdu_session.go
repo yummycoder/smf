@@ -476,7 +476,8 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 
 	tunnel := smContext.Tunnel
 	dcTunnel := smContext.DCTunnel
-	dcPhase1 := false // this request started a graceful DC release (phase 1)
+	dcPhase1 := false         // this request started a graceful DC release (phase 1)
+	mnBridgeRedirect := false // this request started an SN bridge (sn_bridge.go)
 	pdrList := []*smf_context.PDR{}
 	farList := []*smf_context.FAR{}
 	barList := []*smf_context.BAR{}
@@ -690,6 +691,9 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 		case !smContext.NrdcIndicator && !dcExtPresent:
 			smContext.Log.Infoln("Modify indication without DC tunnel while DC inactive - no-op")
 			sendPFCPModification = false
+		case smContext.NrdcIndicator && !dcExtPresent && smContext.MNBridged:
+			smContext.Log.Warnln("Modify indication without DC tunnel while the SN bridge is up - refused (no-op)")
+			sendPFCPModification = false
 		case smContext.NrdcIndicator && !dcExtPresent:
 			smContext.Log.Infof("Both tunnels are active - Tunnel TEID: %d, DCTunnel TEID: %d; releasing DCTunnel",
 				smContext.Tunnel.ANInformation.TEID, smContext.DCTunnel.ANInformation.TEID)
@@ -849,6 +853,38 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 			// Use go routine to send Notification to prevent blocking the handling process
 			p.RemoveSMContextFromAllNF(smContext, true)
 		}
+	case models.N2SmInfoType_PDU_RES_NTY:
+		// SN bridge for an MN handover (experiment): see sn_bridge.go.
+		kind, nerr := classifyNotifyTransfer(body.BinaryDataN2SmInformation)
+		if nerr != nil {
+			smContext.Log.Warnf("PDU_RES_NTY: %v", nerr)
+			break
+		}
+		switch kind {
+		case notifyAllNotFulfilled:
+			fars, why := snBridgeRedirectRules(smContext)
+			if why != "" {
+				smContext.Log.Warnf("SN bridge refused: %s", why)
+				break
+			}
+			farList = append(farList, fars...)
+			mnBridgeRedirect = true
+			sendPFCPModification = true
+			smContext.SetState(smf_context.PFCPModification)
+			smContext.Log.Infof("SN bridge: primary DL FAR DROP+SNDEM (%d FAR), MN flows to the DC leg", len(fars))
+			p.scheduleMnBridgeWarn(smContext)
+		case notifyAllFulfilled:
+			if !smContext.MNBridged {
+				smContext.Log.Infoln("PDU_RES_NTY fulfilled without a bridge - no-op")
+				break
+			}
+			farList = append(farList, snBridgeForwardFars(smContext)...)
+			sendPFCPModification = true
+			smContext.SetState(smf_context.PFCPModification)
+			smContext.Log.Infoln("SN bridge aborted: primary DL FAR FORW to the source again")
+		default:
+			smContext.Log.Infoln("PDU_RES_NTY: mixed notification - ignored")
+		}
 	case models.N2SmInfoType_PDU_RES_NTY_REL:
 		// NR-DC graceful release, phase 2: the released node has delivered
 		// everything up to the End Marker and answered its release command.
@@ -921,10 +957,24 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 					DLPDR.FAR.ApplyAction.Nocp = false
 					DLPDR.FAR.State = smf_context.RULE_UPDATE
 				}
+				if smContext.MNBridged && DLPDR != nil && DLPDR.FAR != nil {
+					// SN bridge return: the source path is already gone at the
+					// UPF; forward to the target, no second End Marker.
+					DLPDR.FAR.ApplyAction = pfcpType.ApplyAction{Forw: true}
+					if DLPDR.FAR.ForwardingParameters != nil {
+						DLPDR.FAR.ForwardingParameters.SendEndMarker = false
+					}
+				}
 
 				pdrList = append(pdrList, DLPDR)
 				farList = append(farList, DLPDR.FAR)
 			}
+		}
+
+		if smContext.MNBridged {
+			smContext.MNBridged = false
+			smContext.MNBridgeGen++
+			smContext.Log.Infoln("SN bridge: PathSwitch, primary DL FAR FORW to the target (MN flows return)")
 		}
 
 		// NR-DC: also update DC tunnel's DL FAR with new secondary gNB info
@@ -1136,6 +1186,10 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 		}
 		if dcPhase1 && pfcpResponseStatus != smf_context.SessionUpdateSuccess {
 			undoDcReleasePhase1(smContext)
+		}
+		if mnBridgeRedirect && pfcpResponseStatus != smf_context.SessionUpdateSuccess {
+			snBridgeForwardFars(smContext)
+			smContext.Log.Warnln("SN bridge: PFCP modification failed, bridge undone (UPF state may be partial)")
 		}
 
 		switch pfcpResponseStatus {
