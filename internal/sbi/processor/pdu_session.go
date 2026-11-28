@@ -478,6 +478,7 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 	dcTunnel := smContext.DCTunnel
 	dcPhase1 := false         // this request started a graceful DC release (phase 1)
 	mnBridgeRedirect := false // this request started an SN bridge (sn_bridge.go)
+	mnBufferStart := false    // this request started UPF buffering (mn_buffer.go)
 	pdrList := []*smf_context.PDR{}
 	farList := []*smf_context.FAR{}
 	barList := []*smf_context.BAR{}
@@ -691,8 +692,8 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 		case !smContext.NrdcIndicator && !dcExtPresent:
 			smContext.Log.Infoln("Modify indication without DC tunnel while DC inactive - no-op")
 			sendPFCPModification = false
-		case smContext.NrdcIndicator && !dcExtPresent && smContext.MNBridged:
-			smContext.Log.Warnln("Modify indication without DC tunnel while the SN bridge is up - refused (no-op)")
+		case smContext.NrdcIndicator && !dcExtPresent && (smContext.MNBridged || smContext.MNBuffered):
+			smContext.Log.Warnln("Modify indication without DC tunnel while the SN bridge or UPF buffer is up - refused (no-op)")
 			sendPFCPModification = false
 		case smContext.NrdcIndicator && !dcExtPresent:
 			smContext.Log.Infof("Both tunnels are active - Tunnel TEID: %d, DCTunnel TEID: %d; releasing DCTunnel",
@@ -873,7 +874,26 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 			smContext.SetState(smf_context.PFCPModification)
 			smContext.Log.Infof("SN bridge: primary DL FAR DROP+SNDEM (%d FAR), MN flows to the DC leg", len(fars))
 			p.scheduleMnBridgeWarn(smContext)
+		case notifyBuffer:
+			fars, why := upfBufferRules(smContext)
+			if why != "" {
+				smContext.Log.Warnf("UPF buffer refused: %s", why)
+				break
+			}
+			farList = append(farList, fars...)
+			mnBufferStart = true
+			sendPFCPModification = true
+			smContext.SetState(smf_context.PFCPModification)
+			smContext.Log.Infof("UPF buffer: primary DL FAR BUFF+SNDEM (%d FAR), MN flows held at the UPF", len(fars))
+			p.scheduleMnBufferRestore(smContext)
 		case notifyAllFulfilled:
+			if smContext.MNBuffered {
+				farList = append(farList, upfBufferForwardFars(smContext)...)
+				sendPFCPModification = true
+				smContext.SetState(smf_context.PFCPModification)
+				smContext.Log.Infoln("UPF buffer aborted: primary DL FAR FORW to the source again (buffer drains there)")
+				break
+			}
 			if !smContext.MNBridged {
 				smContext.Log.Infoln("PDU_RES_NTY fulfilled without a bridge - no-op")
 				break
@@ -957,7 +977,7 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 					DLPDR.FAR.ApplyAction.Nocp = false
 					DLPDR.FAR.State = smf_context.RULE_UPDATE
 				}
-				if smContext.MNBridged && DLPDR != nil && DLPDR.FAR != nil {
+				if (smContext.MNBridged || smContext.MNBuffered) && DLPDR != nil && DLPDR.FAR != nil {
 					// SN bridge return: the source path is already gone at the
 					// UPF; forward to the target, no second End Marker.
 					DLPDR.FAR.ApplyAction = pfcpType.ApplyAction{Forw: true}
@@ -975,6 +995,11 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 			smContext.MNBridged = false
 			smContext.MNBridgeGen++
 			smContext.Log.Infoln("SN bridge: PathSwitch, primary DL FAR FORW to the target (MN flows return)")
+		}
+		if smContext.MNBuffered {
+			smContext.MNBuffered = false
+			smContext.MNBufferGen++
+			smContext.Log.Infoln("UPF buffer: PathSwitch, primary DL FAR FORW to the target (buffer drains there)")
 		}
 
 		// NR-DC: also update DC tunnel's DL FAR with new secondary gNB info
@@ -1186,6 +1211,10 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 		}
 		if dcPhase1 && pfcpResponseStatus != smf_context.SessionUpdateSuccess {
 			undoDcReleasePhase1(smContext)
+		}
+		if mnBufferStart && pfcpResponseStatus != smf_context.SessionUpdateSuccess {
+			upfBufferForwardFars(smContext)
+			smContext.Log.Warnln("UPF buffer: PFCP modification failed, buffering undone (UPF state may be partial)")
 		}
 		if mnBridgeRedirect && pfcpResponseStatus != smf_context.SessionUpdateSuccess {
 			snBridgeForwardFars(smContext)

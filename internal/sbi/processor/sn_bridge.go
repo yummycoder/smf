@@ -31,6 +31,7 @@ const (
 	notifyOther notifyKind = iota
 	notifyAllNotFulfilled
 	notifyAllFulfilled
+	notifyBuffer // not-fulfilled + released list: UPF buffering (mn_buffer.go)
 )
 
 func classifyNotifyTransfer(raw []byte) (notifyKind, error) {
@@ -51,6 +52,8 @@ func classifyNotifyTransfer(raw []byte) (notifyKind, error) {
 		}
 	}
 	switch n := len(tr.QosFlowNotifyList.List); {
+	case notFul == n && tr.QosFlowReleasedList != nil && len(tr.QosFlowReleasedList.List) > 0:
+		return notifyBuffer, nil
 	case notFul == n:
 		return notifyAllNotFulfilled, nil
 	case ful == n:

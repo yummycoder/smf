@@ -176,6 +176,10 @@ type SMContext struct {
 	// its timer.
 	MNBridged   bool
 	MNBridgeGen uint64
+	// MNBuffered: the primary DL FAR is BUFF for an MN handover; the UPF
+	// holds the MN-leg flows until the target's PathSwitch (mn_buffer.go).
+	MNBuffered  bool
+	MNBufferGen uint64
 	SelectedUPF *UPNode
 	BPManager   *BPManager
 	// NodeID(string form) to PFCP Session Context
