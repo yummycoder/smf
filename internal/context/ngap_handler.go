@@ -1,6 +1,7 @@
 package context
 
 import (
+	"net"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -155,6 +156,24 @@ func HandlePDUSessionResourceModifyIndicationTransfer(b []byte, ctx *SMContext) 
 	}
 
 	return nil
+}
+
+// ModifyIndicationDCTunnel returns the DL tunnel in AdditionalDLQosFlowPerTNLInformation of a
+// PDU Session Resource Modify Indication Transfer, if present (NR-DC SN leg).
+func ModifyIndicationDCTunnel(b []byte) (net.IP, uint32, bool) {
+	t := ngapType.PDUSessionResourceModifyIndicationTransfer{}
+	if err := aper.UnmarshalWithParams(b, &t, "valueExt"); err != nil {
+		return nil, 0, false
+	}
+	l := t.AdditionalDLQosFlowPerTNLInformation
+	if l == nil || len(l.List) == 0 {
+		return nil, 0, false
+	}
+	up := l.List[0].QosFlowPerTNLInformation.UPTransportLayerInformation
+	if up.Present != ngapType.UPTransportLayerInformationPresentGTPTunnel || up.GTPTunnel == nil {
+		return nil, 0, false
+	}
+	return net.IP(up.GTPTunnel.TransportLayerAddress.Value.Bytes), binary.BigEndian.Uint32(up.GTPTunnel.GTPTEID.Value), true
 }
 
 func HandlePDUSessionResourceSetupUnsuccessfulTransfer(b []byte, ctx *SMContext) error {

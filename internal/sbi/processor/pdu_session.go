@@ -665,7 +665,27 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 		smContext.CheckState(smf_context.Active)
 		smContext.SetState(smf_context.ModificationPending)
 
-		if smContext.NrdcIndicator {
+		dcIP, dcTEID, dcPresent := smf_context.ModifyIndicationDCTunnel(body.BinaryDataN2SmInformation)
+		if smContext.NrdcIndicator && dcPresent && !dcIP.Equal(smContext.Tunnel.ANInformation.IPAddress) {
+			// NR-DC: an SN is added or changed while the DC tunnel is already active (e.g. after a
+			// role swap with release, both DL legs end at the MN). Re-point the DC DL leg to the SN;
+			// the DC UL rules stay. Not a release.
+			smContext.Log.Infof("DCTunnel re-pointed to SN %s TEID %d (was %s TEID %d)", dcIP, dcTEID,
+				smContext.DCTunnel.ANInformation.IPAddress, smContext.DCTunnel.ANInformation.TEID)
+			if err = smf_context.HandlePDUSessionResourceModifyIndicationTransfer(
+				body.BinaryDataN2SmInformation, smContext); err != nil {
+				smContext.Log.Errorf("Handle PDUSessionResourceModifyIndicationTransfer failed: %+v", err)
+			} else {
+				for _, dataPath := range dcTunnel.DataPathPool {
+					if dataPath.Activated {
+						DLPDR := dataPath.FirstDPNode.DownLinkTunnel.PDR
+						pdrList = append(pdrList, DLPDR)
+						farList = append(farList, DLPDR.FAR)
+					}
+				}
+				sendPFCPModification = true
+			}
+		} else if smContext.NrdcIndicator {
 			smContext.Log.Infof("Both tunnels are active - Tunnel TEID: %d, DCTunnel TEID: %d",
 				smContext.Tunnel.ANInformation.TEID, smContext.DCTunnel.ANInformation.TEID)
 
