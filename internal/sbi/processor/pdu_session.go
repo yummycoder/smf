@@ -692,9 +692,8 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 					ANUPF := dataPath.FirstDPNode
 					ULPDR := ANUPF.UpLinkTunnel.PDR
 					DLPDR := ANUPF.DownLinkTunnel.PDR
-					if DLPDR.Precedence == 255 {
-						continue
-					}
+					// NR-DC: the default flow (precedence 255) also has rules on the DC tunnel
+					// (installed below and by static DC at PDU_RES_SETUP_RSP), so remove them as well.
 
 					ULPDR.State = smf_context.RULE_REMOVE
 					ULPDR.FAR.State = smf_context.RULE_REMOVE
@@ -735,9 +734,9 @@ func (p *Processor) HandlePDUSessionSMContextUpdate(
 							ANUPF := dataPath.FirstDPNode
 							ULPDR := ANUPF.UpLinkTunnel.PDR
 							DLPDR := ANUPF.DownLinkTunnel.PDR
-							if DLPDR.Precedence == 255 {
-								continue
-							}
+							// NR-DC: install the default flow (precedence 255) on the DC tunnel as well,
+							// as static DC (PDU_RES_SETUP_RSP) does. Without it a subscriber that has only
+							// the default PCC rule gets no SN FAR, and the UPF keeps a single DL leg.
 
 							ULPDR.FAR.ApplyAction = pfcpType.ApplyAction{
 								Buff: false,

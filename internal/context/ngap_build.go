@@ -285,6 +285,29 @@ func BuildPDUSessionResourceModifyConfirmTransfer(ctx *SMContext, tunnel *UPTunn
 		}
 	}
 
+	// QosFlowModifyConfirmList is SIZE(1..maxnoofQosFlows). With only the default flow
+	// (precedence 255, skipped above) confirm the default flow(s) instead of an empty list.
+	if len(qosList.List) == 0 {
+		for _, dataPath := range tunnel.DataPathPool {
+			if !dataPath.Activated {
+				continue
+			}
+			for _, qer := range dataPath.FirstDPNode.DownLinkTunnel.PDR.QER {
+				dup := false
+				for _, it := range qosList.List {
+					if it.QosFlowIdentifier.Value == int64(qer.QFI.QFI) {
+						dup = true
+					}
+				}
+				if !dup {
+					qosList.List = append(qosList.List, ngapType.QosFlowModifyConfirmItem{
+						QosFlowIdentifier: ngapType.QosFlowIdentifier{Value: int64(qer.QFI.QFI)},
+					})
+				}
+			}
+		}
+	}
+
 	// UL NG-U UP TNL Information — use the tunnel's actual UL TEID
 	// so that DCTunnel gets LocalULTeidForSplitPDUSession, not the primary TEID.
 	ANUPF := tunnel.DataPathPool.GetDefaultPath().FirstDPNode
